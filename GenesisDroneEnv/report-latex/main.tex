@@ -1,0 +1,186 @@
+\documentclass[conference,a4paper]{IEEEtran}
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{url}
+
+\begin{document}
+
+\title{Stereo Visual Odometry for Inertial Navigation in UAVs}
+
+\author{\IEEEauthorblockN{Oleksandr Minaiev}
+\IEEEauthorblockA{\textit{Electronic Engineering and Communications} \\
+\textit{South East Technological University (SETU)}\\
+Carlow, Ireland \\
+C00290031@setu.ie}
+\and
+\IEEEauthorblockN{Taras-Mykola Fliorko}
+\IEEEauthorblockA{\textit{Electronic Engineering and Communications} \\
+\textit{South East Technological University (SETU)}\\
+Carlow, Ireland \\
+C00303435@setu.ie}
+}
+
+\maketitle
+
+\begin{abstract}
+In recent years, unmanned aerial vehicles (UAVs) have been used increasingly across many fields. Often, an autonomous UAV system must operate in environments without a GNSS signal, or where all radio signals are jammed. In such cases, it needs an alternative method of estimating its position. This project implements and evaluates a binocular (stereo) visual velocity estimation method for low-drift relative navigation of UAVs in GNSS-denied environments. Feature points are detected and tracked between consecutive frames using optical flow, outliers are rejected with RANSAC, and the depth of each point is obtained by sparse stereo matching, which provides metric scale without additional sensors. The estimated velocity is fused with inertial and barometric measurements in a Kalman filter to obtain the position of the vehicle. The system runs entirely on board a Qualcomm RB3 Gen 2 platform with two global-shutter OV9282 cameras under ROS 2, making it a lightweight and low-cost alternative to GNSS for UAV navigation.
+\end{abstract}
+
+\begin{IEEEkeywords}
+GNSS-denied navigation, Kalman filter, optical flow, stereo vision, unmanned aerial vehicles, visual odometry
+\end{IEEEkeywords}
+
+% ======================================================================
+\section{Introduction}\label{sec:intro}
+
+\subsection{Motivation and General Information}
+
+UAVs are increasingly used across a wide variety of fields, from agriculture to military operations and rescue missions. Research in related fields has grown rapidly in recent years, and an increasing number of papers are being published on quadrotor control, navigation, and position estimation. The problem of navigation in GNSS-denied environments has received a lot of attention recently.
+
+Apart from visual methods, several other solutions for GNSS-denied navigation already exist. For example, motion-capture systems and ultra-wideband (UWB) beacons provide accurate positions, but they require infrastructure installed in the environment in advance \cite{mueller2015}. LiDAR-based systems are accurate without external infrastructure, but LiDAR sensors are expensive, heavy, and power-hungry, which makes them less suitable for small UAVs and less scalable when many drones are needed \cite{bachrach2011,xu2022}. Integrating the IMU alone causes the position error to grow within seconds \cite{woodman2007}, and monocular cameras cannot measure metric scale without additional sensors \cite{scaramuzza2011}. In contrast, a stereo camera pair is simple, light, and cheap, and the known distance between the two cameras gives the depth of each point directly. This makes stereo visual odometry an affordable and scalable solution for UAV position estimation.
+
+This project aims to develop a stereo visual odometry system for quadrotor position estimation in environments where neither GNSS signals can reach the onboard controller nor radio signals from the operator's ground station can reach the drone. Since no radio link is available, all processing must run on board, on an embedded computer with limited resources. The system uses two global-shutter cameras, which allow visual depth estimation. Feature points are detected in the images and tracked between the cameras and between consecutive frames, and their depth and optical flow are combined to estimate the velocity of the drone, with the rotational motion compensated using the gyroscope. To make the tracking reliable, the points are filtered using RANSAC and cross-matching, and an adjacency graph is built between the points to remove the ones that move inconsistently with their neighbors. In addition, a replenishment strategy adds new points where the tracked ones are lost, so that enough well-distributed features are always available. Together, these steps make the algorithm reliable, lightweight, and robust. The method was validated both in a simulated environment and on physical hardware, and both setups are described in Section~\ref{sec:method}.
+
+\subsection{Main Project Objectives}
+
+This report focuses on the stereo visual odometry part of a GNSS-denied UAV system. Its main objectives were as follows:
+\begin{itemize}
+\item to implement a stereo visual odometry pipeline that estimates the velocity and position of a quadrotor without GNSS or external infrastructure
+\item to make the feature tracking robust using point filtering and a replenishment strategy
+\item to run the whole system in real time on board an embedded platform
+\item to evaluate the accuracy and reliability of the system in experiments on a real quadrotor.
+\end{itemize}
+
+\subsection{Report Structure}
+
+The rest of this report is organized as follows. Section~\ref{sec:related} reviews the related work on vision-based and LiDAR-based navigation of UAVs. Section~\ref{sec:method} describes the methodology. It first presents the experimental setup with the physical quadrotor and the simulation environment that was used to develop and validate the algorithms, and then explains the stereo visual odometry pipeline. Section~\ref{sec:results} presents the results obtained in simulation and on the real hardware, and Section~\ref{sec:conclusion} concludes the report and discusses future work.
+
+% ======================================================================
+\section{Related Work}\label{sec:related}
+
+\subsection{Vision-Based Navigation on Mars}
+
+One interesting example of a similar approach is the NASA Mars Helicopter Ingenuity \cite{bayard2019}. In April 2021, it became the first aircraft to make a powered, controlled flight on another planet, where no GNSS is available. Ingenuity is not a quadrotor but a coaxial helicopter. However, it uses a similar idea to the one in this project. A downward-facing navigation camera tracks features on the ground, the gyroscope is used to remove the image motion caused by the rotation of the vehicle, and a laser rangefinder measures the height, which gives the metric scale. These measurements are fused with the IMU in a Kalman filter to estimate the velocity and position of the helicopter. The main difference is that Ingenuity uses a single camera with a rangefinder, while this project uses a stereo camera pair to obtain the depth of each point directly.
+
+\subsection{Feature Detection and Tracking}
+
+Most visual odometry systems, including this one, are built on two classical methods. Lucas and Kanade \cite{lucas1981} proposed an iterative method that finds the displacement of a small image patch between two images, originally for stereo matching. Its pyramidal version is now the standard way to compute sparse optical flow, and in this project it is used both between consecutive frames and between the two cameras. Shi and Tomasi \cite{shi1994} proposed the Good Features to Track (GFTT) detector, which selects corners with strong image gradients in two directions, because such points can be tracked reliably with the Lucas--Kanade method.
+
+\subsection{Optical-Flow Velocity Estimation on UAVs}
+
+Optical flow alone gives the motion only in pixels. To obtain a metric velocity, the distance to the scene must be known. The PX4FLOW sensor \cite{honegger2013} solves this with a downward-facing camera and an ultrasonic distance sensor: the flow is scaled by the measured height to obtain the velocity of the drone, which is then used to estimate its position indoors and outdoors. McGuire et al.\ \cite{mcguire2017} use the same two components as this project, optical flow and stereo vision. Their algorithm computes both the flow and the stereo disparity from edge distributions on a 4~g stereo camera, and the stereo depth is used to scale the flow into a velocity. This allowed a 40~g pocket drone to fly autonomously using only on-board sensors.
+
+\subsection{Stereo Visual Odometry on UAVs}
+
+Stereo cameras are widely used for UAV state estimation, because the known baseline between the cameras gives metric depth without additional sensors. Sun et al.\ \cite{sun2018} presented a stereo visual-inertial odometry based on the multi-state constraint Kalman filter (MSCKF), which tracks features with optical flow and was used for fast autonomous flight of a quadrotor. Compared with such tightly coupled systems, this project uses a simpler, loosely coupled approach, in which the visual velocity is estimated first and then fused with the other sensors.
+
+\subsection{LiDAR-Based Navigation}
+
+LiDAR is another common sensor for GNSS-denied flight. Bachrach et al.\ \cite{bachrach2011} presented one of the early quadrotors that autonomously explores and maps unknown indoor environments without GPS using a laser range finder, and the system won the 2009 International Aerial Robotics Competition. More recent LiDAR-inertial odometry methods, such as FAST-LIO2 \cite{xu2022}, are accurate and fast enough to run on board UAVs. However, LiDAR sensors are more expensive and heavier and use more power than cameras, which makes them less suitable for small, low-cost drones, especially when many drones are needed.
+
+% ======================================================================
+\section{Methodology}\label{sec:method}
+
+\subsection{Experimental Setup}
+
+The physical implementation is shown in Fig.~\ref{fig:drone}. The system is implemented in ROS~2 on a Qualcomm RB3 Gen~2 embedded platform and runs in real time on board the quadrotor. The test platform is built on an F450 quadrotor frame. The flight controller (FC) runs Betaflight, which handles the inner attitude control loop. The FC communicates with the RB3 through a USB virtual serial port using the MultiWii Serial Protocol (MSP). The RB3 is mounted facing downward, so that its stereo camera looks at the ground below the drone.
+
+% TODO: put the drone photo in this folder and replace the \fbox line with:
+% \centerline{\includegraphics[width=\columnwidth]{drone_photo.jpg}}
+\begin{figure}[tbp]
+\centerline{\fbox{\parbox[c][4cm][c]{0.9\columnwidth}{\centering Photo of the drone goes here}}}
+\caption{Physical implementation of the test quadrotor.}
+\label{fig:drone}
+\end{figure}
+
+\subsection{Simulation Environment}
+
+Simulation was carried out in the Genesis simulation environment \cite{genesis2024} and was used mainly for the initial research and for implementing and validating the visual algorithms. Everything was developed in simulation before the physical system was available, so an accurate physical model of the drone was not developed. Instead, a generic model of a first-person-view (FPV) drone was used. To control the drone in simulation, an inner and an outer control loop had to be developed. They are not discussed in detail, because they are outside the scope of this project. In short, the inner loop combines motor mixing with an attitude controller, similar to Betaflight, and the outer loop is a position controller based on the controller of Santana et al.\ \cite{santana2016}. The controller used the ground-truth state from the simulation, which allowed the vision algorithms to be validated accurately by comparing their output with the simulation ground truth.
+
+\subsection{Algorithm and Program Architecture}
+
+The algorithm consists of three main stages, as shown in Fig.~\ref{fig:algorithm}. The first stage is feature detection and tracking. New points are detected with the GFTT detector, and all points are tracked between frames with Lucas--Kanade (LK) optical flow. The second stage is depth estimation. The tracked points are first filtered with RANSAC and a neighbor filter, and then their depth is estimated by stereo matching. The third stage is velocity estimation and position fusion. The velocity of the drone is estimated from the flow and depth of the points and then fused with the IMU and barometer data to obtain its position.
+
+\begin{figure}[tbp]
+\centerline{\includegraphics[width=\columnwidth]{fig_vo_architecture.pdf}}
+\caption{Algorithm architecture.}
+\label{fig:algorithm}
+\end{figure}
+
+The program architecture is shown in Fig.~\ref{fig:program}. It consists of a main control loop that runs on the drone and connects all the classes together. The CameraStreamReceiver class receives the left and right images from the stereo camera, and the ReaderSender class receives the IMU and barometer data and sends the attitude commands back to the flight controller. All sensor data is handled by the Sensors class. Inside it, the VisulaEst class tracks the points and estimates the velocity of the drone, using the SparseStereoDepth class to find the depth of each point. The IMU and Barometer classes process the inertial and barometric data. The FusionKalmanFilter class then fuses all these measurements to estimate the position and velocity of the drone. This position is used by the StateMachine class, which controls the stages of the flight such as calibration and hover, and by the Controller class, which calculates the attitude command. Finally, the EstimatePublisher class sends the estimated position to the ground station GUI, so that it can be monitored live.
+
+\begin{figure}[tbp]
+\centerline{\includegraphics[width=\columnwidth]{fig_program_architecture.pdf}}
+\caption{Program architecture.}
+\label{fig:program}
+\end{figure}
+
+\subsection{Feature Tracking}
+
+The first stage of the odometry pipeline is feature extraction and tracking. The input to the algorithm is two consecutive images from the left camera and the current image from the right camera.
+
+The replenishment method is responsible for detecting and updating the features using GFTT. It distributes the features evenly across the field of view (FOV) by dividing the FOV into smaller regions and assigning a budget to each region. By doing this, regions with fewer features get priority during replenishment. The image is divided into four quadrants, and the number of new features requested in quadrant $k$ is
+\begin{equation}
+q_k = \max\!\left(\frac{N_{\max}}{4} - n_k,\; 0\right), \quad k = 1,\dots,4,
+\label{eq:quota}
+\end{equation}
+where $N_{\max}$ is the maximum number of tracked features (700 in this project) and $n_k$ is the number of features already tracked in quadrant $k$. The number of features actually added to the quadrant is
+\begin{equation}
+m_k = \min\left(q_k,\, c_k\right),
+\label{eq:added}
+\end{equation}
+where $c_k$ is the number of GFTT candidates found in that quadrant. Only corners that lie close to a Canny edge are accepted as candidates, and no new corners are detected within a small radius around the existing points. If the quadrants cannot fill all free slots, the remaining slots are filled with any other candidates in the image.
+
+\subsection{Depth Estimation}
+
+% TODO
+
+\subsection{Position Estimation}
+
+% TODO
+
+% ======================================================================
+\section{Results}\label{sec:results}
+
+% TODO
+
+% ======================================================================
+\section{Conclusion}\label{sec:conclusion}
+
+% TODO
+
+% ======================================================================
+\begin{thebibliography}{00}
+
+\bibitem{mueller2015} M. W. Mueller, M. Hamer, and R. D'Andrea, ``Fusing ultra-wideband range measurements with accelerometers and rate gyroscopes for quadrocopter state estimation,'' in \textit{Proc. IEEE Int. Conf. Robot. Autom. (ICRA)}, Seattle, WA, USA, 2015, pp. 1730--1736.
+
+\bibitem{bachrach2011} A. Bachrach, S. Prentice, R. He, and N. Roy, ``RANGE---Robust autonomous navigation in GPS-denied environments,'' \textit{J. Field Robot.}, vol. 28, no. 5, pp. 644--666, 2011, doi: 10.1002/rob.20400.
+
+\bibitem{xu2022} W. Xu, Y. Cai, D. He, J. Lin, and F. Zhang, ``FAST-LIO2: Fast direct LiDAR-inertial odometry,'' \textit{IEEE Trans. Robot.}, vol. 38, no. 4, pp. 2053--2073, Aug. 2022.
+
+\bibitem{woodman2007} O. J. Woodman, ``An introduction to inertial navigation,'' Comput. Lab., Univ. Cambridge, Cambridge, U.K., Tech. Rep. UCAM-CL-TR-696, Aug. 2007.
+
+\bibitem{scaramuzza2011} D. Scaramuzza and F. Fraundorfer, ``Visual odometry [tutorial],'' \textit{IEEE Robot. Autom. Mag.}, vol. 18, no. 4, pp. 80--92, Dec. 2011.
+
+\bibitem{bayard2019} D. S. Bayard \textit{et al.}, ``Vision-based navigation for the NASA Mars Helicopter,'' in \textit{Proc. AIAA SciTech Forum}, San Diego, CA, USA, 2019, Paper AIAA 2019-1411, doi: 10.2514/6.2019-1411.
+
+\bibitem{lucas1981} B. D. Lucas and T. Kanade, ``An iterative image registration technique with an application to stereo vision,'' in \textit{Proc. 7th Int. Joint Conf. Artif. Intell. (IJCAI)}, Vancouver, BC, Canada, 1981, pp. 674--679.
+
+\bibitem{shi1994} J. Shi and C. Tomasi, ``Good features to track,'' in \textit{Proc. IEEE Conf. Comput. Vis. Pattern Recognit. (CVPR)}, Seattle, WA, USA, 1994, pp. 593--600.
+
+\bibitem{honegger2013} D. Honegger, L. Meier, P. Tanskanen, and M. Pollefeys, ``An open source and open hardware embedded metric optical flow CMOS camera for indoor and outdoor applications,'' in \textit{Proc. IEEE Int. Conf. Robot. Autom. (ICRA)}, Karlsruhe, Germany, 2013, pp. 1736--1741.
+
+\bibitem{mcguire2017} K. McGuire, G. de Croon, C. De Wagter, K. Tuyls, and H. Kappen, ``Efficient optical flow and stereo vision for velocity estimation and obstacle avoidance on an autonomous pocket drone,'' \textit{IEEE Robot. Autom. Lett.}, vol. 2, no. 2, pp. 1070--1076, Apr. 2017, doi: 10.1109/LRA.2017.2658940.
+
+\bibitem{sun2018} K. Sun \textit{et al.}, ``Robust stereo visual inertial odometry for fast autonomous flight,'' \textit{IEEE Robot. Autom. Lett.}, vol. 3, no. 2, pp. 965--972, Apr. 2018.
+
+\bibitem{genesis2024} Genesis Authors, ``Genesis: A generative and universal physics engine for robotics and beyond,'' Dec. 2024. [Online]. Available: \url{https://github.com/Genesis-Embodied-AI/Genesis}
+
+\bibitem{santana2016} L. V. Santana, A. S. Brand\~{a}o, and M. Sarcinelli-Filho, ``Navigation and cooperative control using the AR.Drone quadrotor,'' \textit{J. Intell. Robot. Syst.}, vol. 84, no. 1--4, pp. 327--350, 2016, doi: 10.1007/s10846-016-0355-y.
+
+\end{thebibliography}
+
+\end{document}

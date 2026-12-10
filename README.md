@@ -5,6 +5,20 @@ Oleksandr Minaiev and Taras-Mykola Fliorko
 - Simulation code: [`swarm/`](swarm/)
 - Real drone code: [`GNNSDenaiedDrone/controll/`](GNNSDenaiedDrone/controll/)
 
+Full project folder: [`GenesisDroneEnv/`](GenesisDroneEnv/)
+
+- Simulation: [`GenesisDroneEnv/swarm/`](GenesisDroneEnv/swarm/)
+- Real drone control: [`GenesisDroneEnv/GNNSDenaiedDrone/controll/`](GenesisDroneEnv/GNNSDenaiedDrone/controll/)
+- RB3 ROS 2 packages: [`GenesisDroneEnv/GNNSDenaiedDrone/rb3/`](GenesisDroneEnv/GNNSDenaiedDrone/rb3/)
+- Drone GUI: [`GenesisDroneEnv/drone_gui/`](GenesisDroneEnv/drone_gui/)
+- Camera drivers: [`GenesisDroneEnv/drivers/`](GenesisDroneEnv/drivers/)
+- Setup and calibration scripts: [`GenesisDroneEnv/scripts/`](GenesisDroneEnv/scripts/)
+- Axis check: [`GenesisDroneEnv/axis_check/`](GenesisDroneEnv/axis_check/)
+- Genesis drone environments: [`GenesisDroneEnv/genesis_drones/`](GenesisDroneEnv/genesis_drones/)
+- CAD parts: [`GenesisDroneEnv/cad/`](GenesisDroneEnv/cad/)
+- Report figures: [`GenesisDroneEnv/figures/`](GenesisDroneEnv/figures/)
+- Report LaTeX: [`GenesisDroneEnv/report-latex/`](GenesisDroneEnv/report-latex/)
+
 ## Run the simulation
 
 From this folder:

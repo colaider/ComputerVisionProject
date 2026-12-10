@@ -1,0 +1,16 @@
+<package>
+  <description brief="jhFly">
+
+     jhFly
+
+  </description>
+  <author>gosign</author>
+  <license>BSD</license>
+  <review status="unreviewed" notes=""/>
+  <url>http://ros.org/wiki/jhFly</url>
+  <depend package="geometry_msgs"/>
+  <depend package="nav_msgs"/>
+
+</package>
+
+

@@ -1,0 +1,5 @@
+CONVERT_TO_GRAYSCALE = True
+
+FILTERS_ENABLED = True
+
+IMAGE_FILTERS = ("clahe",)

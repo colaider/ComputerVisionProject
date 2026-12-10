@@ -1,0 +1,194 @@
+from swarm.compVision.estimatorTypes import StereoDepth, FrameDepth
+from swarm.compVision.gpuVision import VisionBackend
+
+import cv2
+import numpy as np
+
+from swarm.compVision.smallFeatures import TRACK_COLOR
+from swarm.visualization.display import compose_depth_display
+
+def estimate_vertical_velocity(previous, current, dt):
+    if previous is None or current is None:
+        return np.nan
+    previous_depths = previous.points[:, 2]
+    current_depths = current.points[:, 2]
+    previous_depths = previous_depths[np.isfinite(previous_depths)]
+    current_depths = current_depths[np.isfinite(current_depths)]
+    if len(previous_depths) < 3 or len(current_depths) < 3:
+        return np.nan
+    return float((np.median(current_depths) - np.median(previous_depths)) / dt)
+
+
+def estimate_frame_depth(frame, points, tracks, stereo, *, use_stereo_depth, focal_px, baseline, direction):
+    if use_stereo_depth:
+        result = stereo.estimate(
+            frame.gray_frames[0], frame.gray_frames[1], points,
+            focal_px=focal_px, baseline=baseline, direction=direction,
+        )
+
+    else:
+        result = SparseStereoDepth._empty_result(len(points))
+
+    valid = result.valid
+    depth_points = np.column_stack((points[valid], result.depths[valid]))
+    depth_colors = np.tile(np.asarray(TRACK_COLOR, np.uint8), (len(depth_points), 1))
+    depth_median = float(np.median(depth_points[:, 2])) if len(depth_points) else np.nan
+    total = len(points)
+
+    right = frame.frames[1]
+    for a, b in tracks.links:
+        if valid[a] and valid[b]:
+            cv2.line(
+                right,
+                tuple(result.right_points[a].astype(int)),
+                tuple(result.right_points[b].astype(int)),
+                TRACK_COLOR,
+                1,
+            )
+    for index in np.flatnonzero(np.isfinite(result.right_points).all(axis=1)):
+        color = TRACK_COLOR if valid[index] else (128, 128, 128)
+        x, y = result.right_points[index].astype(int)
+        cv2.circle(right, (x, y), 2, color, -1)
+
+    return FrameDepth(
+        stereo=result,
+        points=depth_points,
+        colors=depth_colors,
+        sigma=result.sigma_depth[valid],
+        median=depth_median,
+        valid_fraction=len(depth_points) / total if total else 0.0,
+        view=compose_depth_display(frame.gray_frames[0], depth_points, total),
+    )
+
+
+class SparseStereoDepth:
+    def __init__(self, patch_size=15, min_score=.80, uniqueness=.06, max_disparity=512.0, min_depth=.25, max_depth=30.0, max_fb_error=1.0, max_epipolar_error=1.0, backend: VisionBackend | None = None):
+        self.patch_size = patch_size
+        self.min_score, self.uniqueness = min_score, uniqueness
+        self.max_disparity = max_disparity
+        self.min_depth, self.max_depth = min_depth, max_depth
+        self.max_fb_error, self.max_epipolar_error = max_fb_error, max_epipolar_error
+        self.backend = backend if backend is not None else VisionBackend("cpu")
+
+    @staticmethod
+    def _empty_result(point_count):
+        return StereoDepth(
+            np.full((point_count, 2), np.nan, np.float32),
+            np.full(point_count, np.nan),
+            np.zeros(point_count, bool),
+            np.full(point_count, np.nan),
+            np.full(point_count, np.nan),
+        )
+
+    @staticmethod
+    def _prepare_inputs(points, direction):
+        points = np.asarray(points, np.float32).reshape(-1, 2)
+        direction = np.asarray(direction, float)
+        direction = direction / np.linalg.norm(direction)
+        return points, direction, int(np.argmax(np.abs(direction)))
+
+    def _find_patch_matches(self, left, right, points, direction, axis, dimensions, focal_px, baseline, result):
+        radius = self.patch_size // 2
+        fB = focal_px * baseline
+        lo = max(1, int(np.ceil(fB / self.max_depth)))
+        hi = int(np.floor(min(self.max_disparity, fB / self.min_depth)))
+        offsets = np.arange(lo, hi + 1) * np.sign(direction[axis])
+        rows, seeds = [], []
+        for i, point in enumerate(points):
+            if (not np.isfinite(point).all() or np.any(point < radius) or np.any(point >= dimensions - radius - 1)):
+                continue
+            template = cv2.getRectSubPix(left, (self.patch_size, self.patch_size), tuple(point))
+            if template.std() < 5:
+                continue
+            candidates = point[axis] + offsets
+            candidates = candidates[
+                (candidates >= radius) & (candidates < dimensions[axis] - radius - 1)
+            ]
+            if len(candidates) < 3:
+                continue
+            start, end = candidates.min(), candidates.max()
+            center = point.copy()
+            center[axis] = (start + end) / 2
+            size = [self.patch_size, self.patch_size]
+            size[axis] += int(round(float(end - start)))
+            strip = cv2.getRectSubPix(right, tuple(size), tuple(center))
+            scores = cv2.matchTemplate(strip, template, cv2.TM_CCOEFF_NORMED).ravel()
+            best = int(np.argmax(scores))
+            score = float(scores[best])
+            other = scores[np.abs(np.arange(len(scores)) - best) > 2]
+            if (not np.isfinite(score) or score < self.min_score or (len(other) and score - other.max() < self.uniqueness)):
+                continue
+            seed = point.copy()
+            seed[axis] = start + best
+            rows.append(i)
+            seeds.append(seed)
+            result.scores[i] = score
+        return rows, seeds, radius, fB
+
+    def _track_matches(self, left, right, points, rows, seeds, dimensions, radius):
+        if not rows:
+            return None
+        rows = np.asarray(rows)
+        old = points[rows, None, :].copy()
+        seeds = np.asarray(seeds, np.float32).reshape(-1, 1, 2)
+        lk = dict(
+            winSize=(self.patch_size, self.patch_size),
+            maxLevel=0,
+            flags=cv2.OPTFLOW_USE_INITIAL_FLOW,
+            criteria=(cv2.TERM_CRITERIA_COUNT | cv2.TERM_CRITERIA_EPS, 30, .001),
+        )
+        matched, status, _ = self.backend.calcOpticalFlowPyrLK(
+            left, right, old, seeds.copy(), **lk
+        )
+        if matched is None or status is None:
+            return None
+        matched = matched.reshape(-1, 2)
+        good = ((status.ravel() == 1) & np.isfinite(matched).all(axis=1)
+                & (np.linalg.norm(matched - seeds[:, 0], axis=1) < 2)
+                & (matched >= radius).all(axis=1)
+                & (matched < dimensions - radius - 1).all(axis=1))
+        rows, old, matched = rows[good], old[good], matched[good]
+        if not len(rows):
+            return None
+        back, status, _ = self.backend.calcOpticalFlowPyrLK(
+            right, left, matched[:, None].copy(), old.copy(), **lk
+        )
+        if back is None or status is None:
+            return None
+        good = ((status.ravel() == 1) & np.isfinite(back.reshape(-1, 2)).all(axis=1)
+                & (np.linalg.norm(back[:, 0] - old[:, 0], axis=1) < self.max_fb_error))
+        return rows[good], matched[good]
+
+    def _store_depths(self, result, points, direction, matched_rows, matched_points, fB):
+        rows, matched = matched_rows, matched_points
+        delta = matched - points[rows]
+        disparity = delta @ direction
+        epipolar = abs(delta @ np.array([-direction[1], direction[0]]))
+        with np.errstate(divide='ignore', invalid='ignore'):
+            depth = fB / disparity
+            sigma = depth**2 / fB * .25
+        good = ((disparity > .3) & (disparity <= self.max_disparity)
+                & (epipolar < self.max_epipolar_error) & np.isfinite(depth)
+                & (depth >= self.min_depth) & (depth <= self.max_depth)
+                & (sigma / depth < .15))
+        result.right_points[rows] = matched
+        rows = rows[good]
+        result.depths[rows] = depth[good]
+        result.sigma_depth[rows] = sigma[good]
+        result.valid[rows] = True
+
+    def estimate(self, left, right, points, *, focal_px, baseline, direction):
+        points, direction, axis = self._prepare_inputs(points, direction)
+        result = self._empty_result(len(points))
+        height, width = left.shape
+        dimensions = np.array([width, height])
+        rows, seeds, radius, fB = self._find_patch_matches(
+            left, right, points, direction, axis, dimensions,
+            focal_px, baseline, result,
+        )
+        tracked = self._track_matches(left, right, points, rows, seeds, dimensions, radius)
+        if tracked is None:
+            return result
+        rows, matched = tracked
+        self._store_depths(result, points, direction, rows, matched, fB)
+        return result
