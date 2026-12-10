@@ -1,0 +1,104 @@
+import cv2
+import numpy as np
+from swarm.mapping.terrainMap import PointMap
+from genesis.utils.misc import tensor_to_array
+from swarm.compVision.visualEst import VisulaEst
+from swarm.compVision.estimatorTypes import StereoFrame
+from swarm.compVision.frame import prepare_camera_frame
+from swarm.visualization.display import compose_camera_display
+
+class DroneStruct:
+    def __init__(self, drone, imu, left_cam, right_cam, cam_cfg):
+        self.imu = imu
+        self._drone = drone
+        self.left_cam = left_cam
+        self.right_cam = right_cam
+        self.cam_cfg = cam_cfg
+        self.postpocessed_frames = []
+        self._camera_display = None
+        self._camera_window_ready = False
+        self._tracking_window_ready = False
+        self._depth_window_ready = False
+        self.point_map = PointMap(cam_cfg)
+        self.map_pose_position = np.zeros(3)
+
+        self.frame_processor = VisulaEst(
+            cam_cfg,
+            image_filters=("clahe",),
+            convert_to_grayscale=True,
+            filters_enabled=True,
+            filter_kernel_size=3,
+            max_stereo_skew_s=0.005,
+        )
+
+        separation = np.asarray(cam_cfg.camera_pos('right')) - cam_cfg.camera_pos('left')
+        self.steps_cam = 0
+
+    def __getattr__(self, attr):
+        return getattr(self._drone, attr)
+
+    def camera_show(self):
+        if self._camera_display is not None:
+            if not self._camera_window_ready:
+                cv2.namedWindow("Stereo cameras", cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO)
+                h, w = self._camera_display.shape[:2]
+                cv2.resizeWindow("Stereo cameras", w, h)
+                self._camera_window_ready = True
+
+            cv2.imshow("Stereo cameras", self._camera_display)
+
+        tracking_view = self.frame_processor.tracking_view
+
+        if tracking_view is not None:
+            if not self._tracking_window_ready:
+                cv2.namedWindow('Tracking', cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO)
+                h, w = tracking_view.shape[:2]
+                cv2.resizeWindow('Tracking', w, h)
+                self._tracking_window_ready = True
+
+            cv2.imshow('Tracking', tracking_view)
+
+        if self.frame_processor.depth_view is not None:
+            if not self._depth_window_ready:
+                cv2.namedWindow('Stereo depth', cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO)
+                self._depth_window_ready = True
+
+            cv2.imshow('Stereo depth', self.frame_processor.depth_view)
+
+        cv2.waitKey(1)
+
+    def get_two_frames(self):
+        lr_cam = []
+        for cam in (self.left_cam, self.right_cam):
+            rgb = cam.read().rgb
+            if rgb.ndim > 3:
+                rgb = rgb[0]
+            lr_cam.append(prepare_camera_frame(tensor_to_array(rgb), color_order="RGB"))
+        return lr_cam
+
+    def get_stereo_frame(self, timestamp=None):
+        if timestamp is None:
+            timestamp = float(tensor_to_array(self._drone.sim.get_time()).reshape(-1)[0])
+        left, right = self.get_two_frames()
+        return StereoFrame(left, right, timestamp, timestamp, self.steps_cam)
+
+    def camera_step(self, timestamp=None):
+        self.map_pose_position = tensor_to_array(self._drone.get_pos()).reshape(-1, 3)[0].copy()
+        map_quat = tensor_to_array(self._drone.get_quat()).reshape(-1, 4)[0].copy()
+        stereo_frame = self.get_stereo_frame(timestamp)
+        frames = self.frame_processor.processing(stereo_frame)
+        fp = self.frame_processor
+        self.point_map.add(fp.depth_points, self.map_pose_position, map_quat,
+                           colors=fp.depth_colors, sigma_depth=fp.depth_sigma, frame_idx=fp.depth_frame_idx)
+        self.postpocessed_frames = frames.frames
+
+        self._camera_display = self._compose_camera_display(self.postpocessed_frames, frames.gray_frames)
+        self.steps_cam += 1
+        return frames
+
+    @staticmethod
+    def _compose_camera_display(processed, tracking_gray):
+        return compose_camera_display(processed, tracking_gray)
+
+    def set_camera_dt(self, dt):
+        self.frame_processor.set_dt(dt)
