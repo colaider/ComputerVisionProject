@@ -2,10 +2,7 @@
 
 Oleksandr Minaiev and Taras-Mykola Fliorko
 
-- Simulation code: [`swarm/`](swarm/)
-- Real drone code: [`GNNSDenaiedDrone/controll/`](GNNSDenaiedDrone/controll/)
-
-Full project folder: [`GenesisDroneEnv/`](GenesisDroneEnv/)
+Project folder: [`GenesisDroneEnv/`](GenesisDroneEnv/)
 
 - Simulation: [`GenesisDroneEnv/swarm/`](GenesisDroneEnv/swarm/)
 - Real drone control: [`GenesisDroneEnv/GNNSDenaiedDrone/controll/`](GenesisDroneEnv/GNNSDenaiedDrone/controll/)
@@ -21,9 +18,8 @@ Full project folder: [`GenesisDroneEnv/`](GenesisDroneEnv/)
 
 ## Run the simulation
 
-From this folder:
-
 ```bash
+cd GenesisDroneEnv
 pip install -r swarm/requirements.txt
 python -m swarm.main
 ```
@@ -36,13 +32,13 @@ On the drone:
 sudo systemctl start drone-stereo drone-rb3
 source /opt/ros/<distro>/setup.bash
 export ROS_DOMAIN_ID=42
-cd GNNSDenaiedDrone/controll
+cd GenesisDroneEnv/GNNSDenaiedDrone/controll
 python3 main.py
 ```
 
 On the PC, to watch the drone:
 
 ```bash
-cd drone_gui
+cd GenesisDroneEnv/drone_gui
 python -m drone_gui --host <drone-ip> --open
 ```
